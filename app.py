@@ -404,10 +404,11 @@ with st.sidebar:
                     state=oauth_state
                 )
 
-                st.markdown(
-                    f'<a href="{auth_url}" target="_self">'
-                    '<b>Continue with Google</b></a>',
-                    unsafe_allow_html=True
+                st.link_button(
+    "Continue with Google",
+    auth_url,
+    type="primary"
+)
                 )
 
             except Exception as e:
