@@ -53,8 +53,7 @@ MODEL_NAME = "gemini-3.8-flash"
 
 # =============== GOOGLE DRIVE ===============
 
-SCOPES = [
-    "https://www.googleapis.com/auth/drive"
+SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 ]
 
 
