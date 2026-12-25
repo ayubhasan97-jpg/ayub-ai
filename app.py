@@ -409,7 +409,7 @@ with st.sidebar:
     auth_url,
     type="primary"
 )
-                )
+                
 
             except Exception as e:
                 st.error("Google login link नहीं बन पाया।")
