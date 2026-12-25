@@ -1,40 +1,62 @@
-
 import streamlit as st
 from google import genai
 
 st.set_page_config(
     page_title="AYUB AI",
-    page_icon="🤖",
-    layout="centered"
+    page_icon="🤖"
 )
 
+# Login system
 st.title("🤖 AYUB AI")
 st.caption("Your Personal AI Assistant")
 
-# Connect Gemini
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
+
+if not st.session_state.authenticated:
+    st.subheader("🔐 Personal Login")
+
+    password = st.text_input(
+        "Enter your password",
+        type="password"
+    )
+
+    if st.button("Login"):
+        if password == st.secrets["APP_PASSWORD"]:
+            st.session_state.authenticated = True
+            st.rerun()
+        else:
+            st.error("Incorrect password")
+
+    st.stop()
+
+# AI connection
 client = genai.Client(
     api_key=st.secrets["GEMINI_API_KEY"]
 )
 
-# Personal instructions
+st.success("Welcome to AYUB AI!")
+
+if st.button("Logout"):
+    st.session_state.authenticated = False
+    st.session_state.messages = []
+    st.rerun()
+
 SYSTEM_PROMPT = """
-You are AYUB AI, a helpful personal AI assistant.
+You are AYUB AI, a personal AI assistant.
 Your owner's name is Ayub Hasan.
-You can communicate in Hindi and English.
-You are helpful in education, chemistry,
-personal productivity, documents and daily tasks.
-Give clear and accurate answers.
+You communicate in Hindi and English.
+You help with Chemistry, education,
+documents and personal productivity.
 """
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# Show previous messages
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
 
-# Chat input
 prompt = st.chat_input("Ask AYUB AI anything...")
 
 if prompt:
@@ -47,7 +69,8 @@ if prompt:
 
     with st.chat_message("assistant"):
         try:
-            history = SYSTEM_PROMPT + "\n\n"
+            history = SYSTEM_PROMPT + "\n"
+
             for msg in st.session_state.messages:
                 history += (
                     msg["role"] + ": "
@@ -67,4 +90,4 @@ if prompt:
             )
 
         except Exception as e:
-            st.error(f"Error: {e}")
+            st.error(f"AI Error: {e}")
