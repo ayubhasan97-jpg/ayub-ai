@@ -1,14 +1,12 @@
 
 import streamlit as st
 import io
+import os
 import time
-import hmac
-import hashlib
-import secrets
 
 from google import genai
-from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import Flow
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
@@ -18,7 +16,7 @@ from docx import Document
 from openpyxl import load_workbook
 
 
-# =============== PAGE SETTINGS ===============
+# ---------------- PAGE SETTINGS ----------------
 
 st.set_page_config(
     page_title="AYUB AI",
@@ -27,45 +25,72 @@ st.set_page_config(
 )
 
 st.title("🤖 AYUB AI")
-st.caption("Your Personal Digital Assistant")
+st.caption("Your Personal AI Assistant")
 
 
-# =============== SECRETS ===============
+# ---------------- CONFIGURATION ----------------
 
-try:
-    APP_PASSWORD = st.secrets["APP_PASSWORD"]
-    GEMINI_API_KEY = st.secrets["GEMINI_API_KEY"]
-    GOOGLE_CLIENT_ID = st.secrets["GOOGLE_CLIENT_ID"]
-    GOOGLE_CLIENT_SECRET = st.secrets["GOOGLE_CLIENT_SECRET"]
-    DRIVE_FOLDER_ID = st.secrets["DRIVE_FOLDER_ID"]
-    REDIRECT_URI = st.secrets["GOOGLE_REDIRECT_URI"]
-
-except Exception as e:
-    st.error("Streamlit Secrets में जरूरी सेटिंग्स पूरी नहीं हैं।")
-    st.caption(str(e))
-    st.stop()
-
-
-# =============== GEMINI ===============
-
-client = genai.Client(api_key=GEMINI_API_KEY)
-MODEL_NAME = "gemini-3.8-flash"
-
-# =============== GOOGLE DRIVE ===============
-
-SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+SCOPES = [
+    "https://www.googleapis.com/auth/drive.file"
 ]
 
+MODEL = "gemini-2.5-flash"
+LIBRARY_FOLDER_NAME = "AYUB AI LIBRARY"
+
+
+# ---------------- SESSION STATE ----------------
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+if "document_context" not in st.session_state:
+    st.session_state.document_context = ""
+
+if "drive_credentials" not in st.session_state:
+    st.session_state.drive_credentials = None
+
+if "auth_url" not in st.session_state:
+    st.session_state.auth_url = None
+
+
+# ---------------- SECRETS ----------------
+
+def get_secret(name, default=None):
+    try:
+        return st.secrets[name]
+    except Exception:
+        return default
+
+
+# ---------------- GEMINI CLIENT ----------------
+
+def get_ai_client():
+    api_key = get_secret("GEMINI_API_KEY")
+
+    if not api_key:
+        st.error("GEMINI_API_KEY Streamlit Secrets में नहीं मिली।")
+        st.stop()
+
+    return genai.Client(api_key=api_key)
+
+
+# ---------------- GOOGLE OAUTH ----------------
 
 def make_flow(state=None):
+    client_id = get_secret("GOOGLE_CLIENT_ID")
+    client_secret = get_secret("GOOGLE_CLIENT_SECRET")
+    redirect_uri = get_secret("GOOGLE_REDIRECT_URI")
+
+    if not client_id or not client_secret or not redirect_uri:
+        raise ValueError("Google OAuth Secrets अधूरे हैं।")
 
     config = {
         "web": {
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
+            "client_id": client_id,
+            "client_secret": client_secret,
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
-            "redirect_uris": [REDIRECT_URI]
+            "redirect_uris": [redirect_uri]
         }
     }
 
@@ -75,305 +100,288 @@ def make_flow(state=None):
         state=state
     )
 
-    flow.redirect_uri = REDIRECT_URI
+    flow.redirect_uri = redirect_uri
     return flow
 
 
-# Signed OAuth state: callback can be verified
-# without relying on temporary session state.
-
-def create_oauth_state():
-
-    payload = (
-        str(int(time.time()))
-        + ":"
-        + secrets.token_urlsafe(24)
-    )
-
-    signature = hmac.new(
-        str(APP_PASSWORD).encode(),
-        payload.encode(),
-        hashlib.sha256
-    ).hexdigest()
-
-    return payload + ":" + signature
-
-
-def verify_oauth_state(state):
-
-    try:
-        timestamp, nonce, signature = state.split(":", 2)
-        payload = timestamp + ":" + nonce
-
-        expected = hmac.new(
-            str(APP_PASSWORD).encode(),
-            payload.encode(),
-            hashlib.sha256
-        ).hexdigest()
-
-        age = int(time.time()) - int(timestamp)
-
-        return (
-            hmac.compare_digest(signature, expected)
-            and 0 <= age <= 600
-        )
-
-    except Exception:
-        return False
-
-
-# =============== OAUTH CALLBACK ===============
+# ---------------- OAUTH CALLBACK ----------------
 
 auth_code = st.query_params.get("code")
 returned_state = st.query_params.get("state")
-oauth_error = st.query_params.get("error")
 
-if oauth_error:
-    st.error("Google authorization नहीं हो पाया।")
-    st.caption(str(oauth_error))
+if auth_code:
+    try:
+        expected_state = st.session_state.get("oauth_state")
 
-elif auth_code:
+        if not expected_state or returned_state != expected_state:
+            st.error(
+                "Google login session match नहीं हुआ। "
+                "कृपया दोबारा Connect Google Drive करें।"
+            )
+            st.stop()
 
-    if not returned_state or not verify_oauth_state(returned_state):
+        flow = make_flow(state=returned_state)
+        flow.fetch_token(code=auth_code)
 
-        st.error("Google authorization link expire या invalid हो गया है।")
-        st.info("कृपया Connect Google Drive दोबारा दबाएँ।")
+        st.session_state.drive_credentials = flow.credentials
+        st.session_state.oauth_state = None
+        st.session_state.auth_url = None
 
-    else:
+        refresh_token = flow.credentials.refresh_token
 
-        try:
-            flow = make_flow(state=returned_state)
-            flow.fetch_token(code=auth_code)
+        st.query_params.clear()
 
-            credentials = flow.credentials
+        st.success("Google Drive Connected!")
 
-            st.session_state.drive_credentials = credentials
+        if refresh_token:
+            st.warning(
+                "अपना Refresh Token केवल Streamlit Secrets में "
+                "सुरक्षित रखें। इसे किसी के साथ साझा न करें।"
+            )
+            st.code(refresh_token)
+            st.info(
+                "इसे GOOGLE_REFRESH_TOKEN नाम से Streamlit Secrets "
+                "में जोड़ें। Token को Chat या GitHub में न डालें।"
+            )
+        else:
+            st.info(
+                "Refresh Token नहीं मिला। यदि स्थायी कनेक्शन चाहिए, "
+                "तो दोबारा consent के साथ login करना पड़ सकता है।"
+            )
 
-            if credentials.refresh_token:
-                st.session_state.new_refresh_token = (
-                    credentials.refresh_token
-                )
+        st.rerun()
 
-            st.query_params.clear()
-            st.success("Google Drive successfully connected!")
-            st.rerun()
-
-        except Exception as e:
-            st.error("Google connection failed.")
-            st.caption(str(e))
+    except Exception as e:
+        st.error("Google login पूरा नहीं हो पाया।")
+        st.caption(str(e))
+        st.stop()
 
 
-# =============== DRIVE SERVICE ===============
+# ---------------- DRIVE CREDENTIALS ----------------
 
-def get_drive_service():
+def get_drive_credentials():
 
-    credentials = st.session_state.get("drive_credentials")
+    creds = st.session_state.drive_credentials
 
-    if not credentials:
+    if creds:
+        if creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+            st.session_state.drive_credentials = creds
+        return creds
 
-        refresh_token = st.secrets.get(
-            "GOOGLE_REFRESH_TOKEN", ""
-        )
+    refresh_token = get_secret("GOOGLE_REFRESH_TOKEN")
 
-        if not refresh_token:
-            return None
-
-        credentials = Credentials(
+    if refresh_token:
+        creds = Credentials(
             token=None,
             refresh_token=refresh_token,
             token_uri="https://oauth2.googleapis.com/token",
-            client_id=GOOGLE_CLIENT_ID,
-            client_secret=GOOGLE_CLIENT_SECRET,
+            client_id=get_secret("GOOGLE_CLIENT_ID"),
+            client_secret=get_secret("GOOGLE_CLIENT_SECRET"),
             scopes=SCOPES
         )
 
-        st.session_state.drive_credentials = credentials
+        if not creds.valid:
+            creds.refresh(Request())
+
+        st.session_state.drive_credentials = creds
+        return creds
+
+    return None
+
+
+def get_drive_service():
+    creds = get_drive_credentials()
+
+    if not creds:
+        return None
+
+    return build(
+        "drive",
+        "v3",
+        credentials=creds,
+        cache_discovery=False
+    )
+
+
+# ---------------- LIBRARY FOLDER ----------------
+
+def get_library_folder(service):
+
+    query = (
+        "name = '" + LIBRARY_FOLDER_NAME + "' "
+        "and mimeType = 'application/vnd.google-apps.folder' "
+        "and trashed = false"
+    )
+
+    result = service.files().list(
+        q=query,
+        spaces="drive",
+        fields="files(id, name)",
+        pageSize=100
+    ).execute()
+
+    folders = result.get("files", [])
+
+    if folders:
+        return folders[0]["id"]
+
+    metadata = {
+        "name": LIBRARY_FOLDER_NAME,
+        "mimeType": "application/vnd.google-apps.folder"
+    }
+
+    folder = service.files().create(
+        body=metadata,
+        fields="id"
+    ).execute()
+
+    return folder["id"]
+
+
+# ---------------- DOCUMENT READER ----------------
+
+def read_document(file_name, file_bytes):
+
+    extension = os.path.splitext(file_name)[1].lower()
 
     try:
 
-        if not credentials.valid:
+        if extension == ".pdf":
+            reader = PdfReader(io.BytesIO(file_bytes))
+            pages = []
 
-            if credentials.refresh_token:
-                credentials.refresh(Request())
-            else:
-                return None
+            for page in reader.pages:
+                pages.append(page.extract_text() or "")
 
-        return build(
-            "drive",
-            "v3",
-            credentials=credentials,
-            cache_discovery=False
-        )
+            return "\n".join(pages)
+
+        elif extension == ".docx":
+            doc = Document(io.BytesIO(file_bytes))
+            return "\n".join(
+                paragraph.text for paragraph in doc.paragraphs
+            )
+
+        elif extension == ".xlsx":
+            workbook = load_workbook(
+                io.BytesIO(file_bytes),
+                data_only=True
+            )
+
+            output = []
+
+            for sheet in workbook.worksheets:
+                output.append("Sheet: " + sheet.title)
+
+                for row in sheet.iter_rows(values_only=True):
+                    output.append(
+                        " | ".join(
+                            str(cell) if cell is not None else ""
+                            for cell in row
+                        )
+                    )
+
+            return "\n".join(output)
+
+        elif extension == ".txt":
+            return file_bytes.decode("utf-8", errors="replace")
+
+        else:
+            return "यह file format अभी supported नहीं है।"
 
     except Exception as e:
-        st.error("Drive connection error.")
-        st.caption(str(e))
-        return None
+        return "Document पढ़ने में समस्या: " + str(e)
 
 
-# =============== FILE READER ===============
+# ---------------- SAVE TO DRIVE ----------------
 
-def extract_file_text(name, data, mime_type=""):
+def save_to_drive(service, file_name, file_bytes):
 
-    file_data = io.BytesIO(data)
-    lower_name = name.lower()
+    folder_id = get_library_folder(service)
 
-    if lower_name.endswith(".pdf") or mime_type == "application/pdf":
+    media = MediaIoBaseUpload(
+        io.BytesIO(file_bytes),
+        mimetype="application/octet-stream",
+        resumable=True
+    )
 
-        reader = PdfReader(file_data)
+    metadata = {
+        "name": file_name,
+        "parents": [folder_id]
+    }
 
-        return "\n".join(
-            page.extract_text() or ""
-            for page in reader.pages
-        )
+    uploaded = service.files().create(
+        body=metadata,
+        media_body=media,
+        fields="id, name"
+    ).execute()
 
-    elif lower_name.endswith(".docx"):
-
-        doc = Document(file_data)
-        result = [p.text for p in doc.paragraphs]
-
-        for table in doc.tables:
-            for row in table.rows:
-                result.append(
-                    " | ".join(cell.text for cell in row.cells)
-                )
-
-        return "\n".join(result)
-
-    elif lower_name.endswith(".xlsx"):
-
-        workbook = load_workbook(
-            file_data,
-            data_only=True,
-            read_only=True
-        )
-
-        result = []
-
-        for sheet in workbook.worksheets:
-
-            result.append("Sheet: " + sheet.title)
-
-            for row in sheet.iter_rows(values_only=True):
-
-                values = [
-                    str(v) if v is not None else ""
-                    for v in row
-                ]
-
-                if any(values):
-                    result.append(" | ".join(values))
-
-        return "\n".join(result)
-
-    elif lower_name.endswith(".txt"):
-        return data.decode("utf-8", errors="ignore")
-
-    elif mime_type in [
-        "application/vnd.google-apps.document",
-        "application/vnd.google-apps.spreadsheet"
-    ]:
-        return data.decode("utf-8", errors="ignore")
-
-    return "Unsupported file format."
+    return uploaded
 
 
-# =============== DRIVE FILE LIST ===============
+# ---------------- LIST DRIVE FILES ----------------
 
-def get_drive_files(service):
+def list_drive_files(service):
+
+    folder_id = get_library_folder(service)
 
     result = service.files().list(
-        q=f"'{DRIVE_FOLDER_ID}' in parents and trashed=false",
+        q=f"'{folder_id}' in parents and trashed = false",
+        fields="files(id, name, mimeType)",
         pageSize=100,
-        orderBy="name",
-        fields="files(id,name,mimeType,size)"
+        orderBy="name"
     ).execute()
 
     return result.get("files", [])
 
 
-# =============== DRIVE DOWNLOAD ===============
+# ---------------- DOWNLOAD FROM DRIVE ----------------
 
-def download_file(service, file_id, mime_type):
+def download_drive_file(service, file_id):
 
-    if mime_type == "application/vnd.google-apps.document":
+    request = service.files().get_media(fileId=file_id)
 
-        request = service.files().export_media(
-            fileId=file_id,
-            mimeType="text/plain"
-        )
-
-    elif mime_type == "application/vnd.google-apps.spreadsheet":
-
-        request = service.files().export_media(
-            fileId=file_id,
-            mimeType="text/csv"
-        )
-
-    else:
-
-        request = service.files().get_media(
-            fileId=file_id
-        )
-
-    output = io.BytesIO()
-    downloader = MediaIoBaseDownload(output, request)
+    file_buffer = io.BytesIO()
+    downloader = MediaIoBaseDownload(file_buffer, request)
 
     done = False
 
     while not done:
-        _, done = downloader.next_chunk()
+        status, done = downloader.next_chunk()
 
-    return output.getvalue()
+    return file_buffer.getvalue()
 
 
-# =============== LOGIN ===============
+# ---------------- PASSWORD LOGIN ----------------
 
-if "logged_in" not in st.session_state:
-    st.session_state.logged_in = False
+password = get_secret("APP_PASSWORD")
 
-if not st.session_state.logged_in:
+if not password:
+    st.error("APP_PASSWORD Streamlit Secrets में नहीं मिली।")
+    st.stop()
 
-    st.subheader("🔐 Login to AYUB AI")
+if not st.session_state.get("logged_in"):
 
-    password = st.text_input(
-        "Enter your password",
+    entered_password = st.text_input(
+        "Enter AYUB AI Password",
         type="password"
     )
 
-    if st.button("Login"):
-
-        if password == APP_PASSWORD:
+    if st.button("Login", type="primary"):
+        if entered_password == password:
             st.session_state.logged_in = True
             st.rerun()
-
         else:
-            st.error("Incorrect password!")
+            st.error("Wrong password")
 
     st.stop()
 
 
-# =============== CHAT MEMORY ===============
-
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-
-if "document_context" not in st.session_state:
-    st.session_state.document_context = ""
-
-if "loaded_file" not in st.session_state:
-    st.session_state.loaded_file = ""
-
-
-# =============== SIDEBAR ===============
+# ---------------- SIDEBAR ----------------
 
 with st.sidebar:
 
-    st.header("⚙️ AYUB AI Settings")
-
-    if st.button("Clear Chat"):
-        st.session_state.messages = []
-        st.rerun()
+    st.header("⚙️ Settings")
 
     if st.button("Logout"):
         st.session_state.logged_in = False
@@ -383,254 +391,281 @@ with st.sidebar:
     st.divider()
     st.subheader("☁️ Google Drive Library")
 
-    drive = get_drive_service()
+    service = get_drive_service()
 
-    if drive is None:
+    if service:
+        st.success("Google Drive Connected")
 
-        st.warning("Google Drive not connected.")
+        if st.button("Disconnect from this session"):
+            st.session_state.drive_credentials = None
+            st.rerun()
 
-        if st.button("Connect Google Drive"):
+    else:
+        st.warning("Google Drive Not Connected")
 
+        if st.button("Connect Google Drive", type="primary"):
             try:
-
                 flow = make_flow()
-                oauth_state = create_oauth_state()
 
-                auth_url, _ = flow.authorization_url(
+                auth_url, state = flow.authorization_url(
                     access_type="offline",
                     prompt="consent",
-                    include_granted_scopes="true",
-                    state=oauth_state
+                    include_granted_scopes="true"
                 )
 
-                st.link_button(
-    "Continue with Google",
-    auth_url,
-    type="primary"
-)
-                
+                st.session_state.oauth_state = state
+                st.session_state.auth_url = auth_url
 
             except Exception as e:
                 st.error("Google login link नहीं बन पाया।")
                 st.caption(str(e))
 
-    else:
-
-        st.success("Google Drive connected!")
-
-        # Show token only for first-time setup
-        new_token = st.session_state.get("new_refresh_token")
-
-        if new_token and not st.secrets.get(
-            "GOOGLE_REFRESH_TOKEN", ""
-        ):
-
-            st.warning(
-                "इस Token को अपने Streamlit Secrets में सुरक्षित सेव करें।"
+        if st.session_state.auth_url:
+            st.link_button(
+                "Continue with Google",
+                st.session_state.auth_url,
+                type="primary"
             )
-
-            st.code(
-                'GOOGLE_REFRESH_TOKEN = "' + new_token + '"'
-            )
-
-        st.divider()
-
-        # Upload documents
-        st.subheader("📤 Save Documents")
-
-        uploads = st.file_uploader(
-            "Choose PDF, DOCX, XLSX or TXT",
-            type=["pdf", "docx", "xlsx", "txt"],
-            accept_multiple_files=True
-        )
-
-        if st.button("Save to Google Drive"):
-
-            if not uploads:
-                st.warning("पहले file चुनें।")
-
-            else:
-
-                for file in uploads:
-
-                    try:
-
-                        metadata = {
-                            "name": file.name,
-                            "parents": [DRIVE_FOLDER_ID]
-                        }
-
-                        media = MediaIoBaseUpload(
-                            io.BytesIO(file.getvalue()),
-                            mimetype=(
-                                file.type
-                                or "application/octet-stream"
-                            ),
-                            resumable=True
-                        )
-
-                        drive.files().create(
-                            body=metadata,
-                            media_body=media,
-                            fields="id,name"
-                        ).execute()
-
-                        st.success(file.name + " सेव हो गई।")
-
-                    except Exception as e:
-                        st.error(file.name + " सेव नहीं हुई।")
-                        st.caption(str(e))
-
-        st.divider()
-
-        # Read documents from Drive
-        st.subheader("📚 Read Drive Documents")
-
-        try:
-
-            files = get_drive_files(drive)
-
-            if files:
-
-                file_map = {
-                    item["id"]: item
-                    for item in files
-                }
-
-                selected_id = st.selectbox(
-                    "Select a document",
-                    list(file_map.keys()),
-                    format_func=lambda x: file_map[x]["name"]
-                )
-
-                if st.button("Read Selected Document"):
-
-                    selected = file_map[selected_id]
-
-                    with st.spinner("Reading document..."):
-
-                        data = download_file(
-                            drive,
-                            selected_id,
-                            selected.get("mimeType", "")
-                        )
-
-                        text_content = extract_file_text(
-                            selected["name"],
-                            data,
-                            selected.get("mimeType", "")
-                        )
-
-                        st.session_state.document_context = (
-                            "DOCUMENT: "
-                            + selected["name"]
-                            + "\n"
-                            + text_content[:30000]
-                        )
-
-                        st.session_state.loaded_file = (
-                            selected["name"]
-                        )
-
-                    st.success("Document AI में लोड हो गया!")
-
-            else:
-                st.info("आपका AYUB AI LIBRARY folder खाली है।")
-
-        except Exception as e:
-            st.error("Drive files नहीं पढ़ पाए।")
-            st.caption(str(e))
-
-    if st.session_state.loaded_file:
-        st.caption("Loaded: " + st.session_state.loaded_file)
 
     st.divider()
-    st.caption("AYUB AI | Personal Assistant")
+
+    if st.button("Clear Chat"):
+        st.session_state.messages = []
+        st.rerun()
 
 
-# =============== CHAT DISPLAY ===============
+# ---------------- MAIN TABS ----------------
 
-st.subheader("💬 Chat with AYUB AI")
+tab_chat, tab_upload, tab_library = st.tabs([
+    "💬 AI Chat",
+    "📤 Upload Documents",
+    "📚 My Library"
+])
 
-for message in st.session_state.messages:
 
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+# ---------------- AI CHAT ----------------
 
+with tab_chat:
 
-# =============== GEMINI RESPONSE ===============
+    st.subheader("Ask AYUB AI")
 
-def get_ai_response(prompt):
+    for message in st.session_state.messages:
 
-    history = st.session_state.messages[-8:]
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
 
-    history_text = "\n".join(
-        ("User: " if m["role"] == "user" else "Assistant: ")
-        + m["content"]
-        for m in history
-    )
+    question = st.chat_input("अपना सवाल यहाँ लिखें...")
 
-    final_prompt = f"""
+    if question:
+
+        st.session_state.messages.append({
+            "role": "user",
+            "content": question
+        })
+
+        with st.chat_message("user"):
+            st.markdown(question)
+
+        with st.chat_message("assistant"):
+
+            with st.spinner("AYUB AI सोच रहा है..."):
+
+                try:
+                    client = get_ai_client()
+
+                    history = st.session_state.messages[-8:]
+
+                    conversation = "\n".join(
+                        f'{m["role"]}: {m["content"]}'
+                        for m in history
+                    )
+
+                    document_context = (
+                        st.session_state.document_context[:20000]
+                    )
+
+                    prompt = f"""
 You are AYUB AI, a helpful personal AI assistant.
 
-Give clear, accurate and useful answers.
-Reply in the language used by the user.
-Use the loaded document to answer questions about it.
-Do not invent facts from documents.
+Answer in the same language as the user.
+Explain clearly and accurately.
+For chemistry questions, use correct scientific terms,
+equations, examples and step-by-step explanations.
 
-LOADED DOCUMENT:
-{st.session_state.document_context[:30000]}
+USER DOCUMENT CONTEXT:
+{document_context}
 
-RECENT CONVERSATION:
-{history_text}
+CONVERSATION:
+{conversation}
 
-NEW QUESTION:
-{prompt}
-
-ANSWER:
+Give the next assistant response.
 """
 
-    response = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=final_prompt
+                    response = client.models.generate_content(
+                        model=MODEL,
+                        contents=prompt
+                    )
+
+                    answer = response.text or "मुझे उत्तर नहीं मिल पाया।"
+
+                    st.markdown(answer)
+
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": answer
+                    })
+
+                except Exception as e:
+                    st.error("AI Error")
+                    st.caption(str(e))
+
+
+# ---------------- UPLOAD DOCUMENTS ----------------
+
+with tab_upload:
+
+    st.subheader("Upload and Save Documents")
+
+    uploaded_file = st.file_uploader(
+        "PDF, Word, Excel या TXT चुनें",
+        type=["pdf", "docx", "xlsx", "txt"]
     )
 
-    if not response or not response.text:
-        raise Exception("Gemini returned an empty response.")
+    if uploaded_file:
 
-    return response.text
+        file_bytes = uploaded_file.getvalue()
+
+        st.write("File:", uploaded_file.name)
+        st.write("Size:", round(len(file_bytes) / 1024, 2), "KB")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            if st.button("📖 Read with AI"):
+
+                text_content = read_document(
+                    uploaded_file.name,
+                    file_bytes
+                )
+
+                if text_content and not text_content.startswith(
+                    "Document पढ़ने में समस्या"
+                ):
+                    st.session_state.document_context = text_content
+                    st.success("Document पढ़ लिया गया। अब Chat में सवाल पूछें।")
+                else:
+                    st.error(text_content)
+
+        with col2:
+
+            if st.button("☁️ Save to Google Drive"):
+
+                try:
+                    service = get_drive_service()
+
+                    if not service:
+                        st.error("पहले Google Drive Connect करें।")
+                    else:
+                        result = save_to_drive(
+                            service,
+                            uploaded_file.name,
+                            file_bytes
+                        )
+
+                        st.success(
+                            "Drive में Save हो गया: " + result["name"]
+                        )
+
+                except Exception as e:
+                    st.error("Upload Error")
+                    st.caption(str(e))
 
 
-# =============== USER INPUT ===============
+# ---------------- MY LIBRARY ----------------
 
-user_prompt = st.chat_input("Ask anything to AYUB AI...")
+with tab_library:
 
-if user_prompt:
+    st.subheader("📚 AYUB AI LIBRARY")
 
-    st.session_state.messages.append({
-        "role": "user",
-        "content": user_prompt
-    })
+    service = get_drive_service()
 
-    with st.chat_message("user"):
-        st.markdown(user_prompt)
+    if not service:
 
-    with st.chat_message("assistant"):
+        st.info("Library देखने के लिए पहले Google Drive Connect करें।")
 
-        with st.spinner("AYUB AI is thinking..."):
+    else:
+
+        if st.button("🔄 Refresh Library"):
 
             try:
-
-                answer = get_ai_response(user_prompt)
-
-                st.markdown(answer)
-
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": answer
-                })
-
+                files = list_drive_files(service)
+                st.session_state.library_files = files
             except Exception as e:
-
-                st.error("AI अभी जवाब नहीं दे पाया।")
+                st.error("Library Load Error")
                 st.caption(str(e))
+
+        if "library_files" not in st.session_state:
+            try:
+                st.session_state.library_files = list_drive_files(service)
+            except Exception as e:
+                st.error("Library Load Error")
+                st.caption(str(e))
+
+        files = st.session_state.get("library_files", [])
+
+        if not files:
+            st.info("आपकी Library अभी खाली है।")
+
+        else:
+
+            file_options = {
+                f["name"]: f["id"]
+                for f in files
+            }
+
+            selected_name = st.selectbox(
+                "अपनी Library से Document चुनें",
+                list(file_options.keys())
+            )
+
+            if st.button("📖 Open Document with AI"):
+
+                try:
+                    file_id = file_options[selected_name]
+
+                    data = download_drive_file(
+                        service,
+                        file_id
+                    )
+
+                    content = read_document(
+                        selected_name,
+                        data
+                    )
+
+                    if content and not content.startswith(
+                        "Document पढ़ने में समस्या"
+                    ):
+                        st.session_state.document_context = content
+                        st.success(
+                            "Document AI में Load हो गया। "
+                            "अब AI Chat में इससे सवाल पूछें।"
+                        )
+                    else:
+                        st.error(content)
+
+                except Exception as e:
+                    st.error("Document Open Error")
+                    st.caption(str(e))
+
+            st.write("### आपके Documents")
+
+            for file in files:
+                st.write("📄 " + file["name"])
+
+
+# ---------------- FOOTER ----------------
+
+st.divider()
+st.caption("AYUB AI | Personal AI Assistant")
