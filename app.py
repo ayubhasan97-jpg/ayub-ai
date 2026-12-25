@@ -14,7 +14,9 @@ from docx import Document
 from openpyxl import load_workbook
 
 
-# ---------------- PAGE SETTINGS ----------------
+# ==========================================
+# PAGE CONFIGURATION
+# ==========================================
 
 st.set_page_config(
     page_title="AYUB AI",
@@ -26,34 +28,48 @@ st.title("🤖 AYUB AI")
 st.caption("Your Personal AI Assistant")
 
 
-# ---------------- CONFIGURATION ----------------
+# ==========================================
+# CONFIGURATION
+# ==========================================
 
 BUCKET_NAME = "ayub-ai-library"
 MODEL = "gemini-2.5-flash"
 
-
-# ---------------- SESSION STATE ----------------
-
-if "logged_in" not in st.session_state:
-    st.session_state.logged_in = False
-
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-
-if "document_context" not in st.session_state:
-    st.session_state.document_context = ""
+MAX_CONTEXT_CHARS = 25000
 
 
-# ---------------- SECRETS ----------------
+# ==========================================
+# SESSION STATE
+# ==========================================
+
+defaults = {
+    "logged_in": False,
+    "messages": [],
+    "document_context": "",
+    "document_name": "",
+    "library_files": []
+}
+
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+
+# ==========================================
+# READ SECRETS
+# ==========================================
 
 def get_secret(name):
+
     try:
         return st.secrets[name]
     except Exception:
         return None
 
 
-# ---------------- LOGIN ----------------
+# ==========================================
+# LOGIN
+# ==========================================
 
 APP_PASSWORD = get_secret("APP_PASSWORD")
 
@@ -65,47 +81,57 @@ if not st.session_state.logged_in:
 
     st.subheader("🔐 AYUB AI Login")
 
-    entered_password = st.text_input(
-        "Enter Password",
+    password = st.text_input(
+        "Enter Your Password",
         type="password"
     )
 
     if st.button("Login", type="primary"):
-        if entered_password == APP_PASSWORD:
+
+        if password == APP_PASSWORD:
             st.session_state.logged_in = True
             st.rerun()
         else:
-            st.error("गलत Password।")
+            st.error("Wrong Password")
 
     st.stop()
 
 
-# ---------------- SUPABASE CONNECTION ----------------
+# ==========================================
+# SUPABASE CONNECTION
+# ==========================================
 
 @st.cache_resource
 def get_supabase_client():
+
     url = get_secret("SUPABASE_URL")
     key = get_secret("SUPABASE_KEY")
 
     if not url or not key:
         raise ValueError(
-            "SUPABASE_URL या SUPABASE_KEY Streamlit Secrets में नहीं मिली।"
+            "SUPABASE_URL या SUPABASE_KEY उपलब्ध नहीं है।"
         )
 
     return create_client(url, key)
 
 
 try:
+
     supabase = get_supabase_client()
+
 except Exception as e:
+
     st.error("Supabase Connection Error")
-    st.caption(str(e))
+    st.code(str(e))
     st.stop()
 
 
-# ---------------- GEMINI CONNECTION ----------------
+# ==========================================
+# GEMINI CONNECTION
+# ==========================================
 
 def get_ai_client():
+
     api_key = get_secret("GEMINI_API_KEY")
 
     if not api_key:
@@ -114,7 +140,9 @@ def get_ai_client():
     return genai.Client(api_key=api_key)
 
 
-# ---------------- DOCUMENT READER ----------------
+# ==========================================
+# DOCUMENT READER
+# ==========================================
 
 def read_document(file_name, file_bytes):
 
@@ -125,6 +153,7 @@ def read_document(file_name, file_bytes):
         if extension == ".pdf":
 
             reader = PdfReader(io.BytesIO(file_bytes))
+
             pages = []
 
             for page in reader.pages:
@@ -137,7 +166,8 @@ def read_document(file_name, file_bytes):
             doc = Document(io.BytesIO(file_bytes))
 
             return "\n".join(
-                paragraph.text for paragraph in doc.paragraphs
+                paragraph.text
+                for paragraph in doc.paragraphs
             )
 
         elif extension == ".xlsx":
@@ -173,19 +203,28 @@ def read_document(file_name, file_bytes):
 
         else:
 
-            return "यह File Format Supported नहीं है।"
+            return "Unsupported file format."
 
     except Exception as e:
 
-        return "Document पढ़ने में समस्या: " + str(e)
+        return "Document Reading Error: " + str(e)
 
 
-# ---------------- UPLOAD TO SUPABASE ----------------
+# ==========================================
+# UPLOAD DOCUMENT TO SUPABASE
+# ==========================================
 
 def upload_to_library(file_name, file_bytes):
 
     safe_name = os.path.basename(file_name)
-    unique_name = f"{int(time.time())}_{uuid.uuid4().hex[:8]}_{safe_name}"
+
+    unique_name = (
+        str(int(time.time()))
+        + "_"
+        + uuid.uuid4().hex[:8]
+        + "_"
+        + safe_name
+    )
 
     mime_type, _ = mimetypes.guess_type(safe_name)
 
@@ -197,6 +236,7 @@ def upload_to_library(file_name, file_bytes):
         file=file_bytes,
         file_options={
             "content-type": mime_type,
+            "cache-control": "3600",
             "upsert": "false"
         }
     )
@@ -204,7 +244,9 @@ def upload_to_library(file_name, file_bytes):
     return unique_name
 
 
-# ---------------- LIST LIBRARY FILES ----------------
+# ==========================================
+# GET LIBRARY DOCUMENTS
+# ==========================================
 
 def get_library_files():
 
@@ -213,65 +255,103 @@ def get_library_files():
     return result or []
 
 
-# ---------------- DOWNLOAD FROM LIBRARY ----------------
+# ==========================================
+# DOWNLOAD DOCUMENT
+# ==========================================
 
 def download_from_library(file_name):
 
-    result = supabase.storage.from_(BUCKET_NAME).download(file_name)
+    result = supabase.storage.from_(BUCKET_NAME).download(
+        file_name
+    )
 
     return bytes(result)
 
 
-# ---------------- SIDEBAR ----------------
+# ==========================================
+# DELETE DOCUMENT
+# ==========================================
+
+def delete_from_library(file_name):
+
+    result = supabase.storage.from_(BUCKET_NAME).remove(
+        [file_name]
+    )
+
+    return result
+
+
+# ==========================================
+# SIDEBAR
+# ==========================================
 
 with st.sidebar:
 
-    st.header("⚙️ Settings")
+    st.header("⚙️ AYUB AI Settings")
 
-    st.success("Supabase Connected")
+    st.success("AI Assistant Active")
+
+    st.info("Supabase Library Connected")
 
     if st.button("Logout"):
 
         st.session_state.logged_in = False
         st.session_state.messages = []
         st.session_state.document_context = ""
+        st.session_state.document_name = ""
 
         st.rerun()
 
     st.divider()
 
-    st.write("📚 AYUB AI Private Library")
-
-    st.caption("Your documents are stored in Supabase.")
-
     if st.button("Clear Chat"):
 
         st.session_state.messages = []
+
         st.rerun()
 
+    if st.button("Clear Loaded Document"):
 
-# ---------------- MAIN TABS ----------------
+        st.session_state.document_context = ""
+        st.session_state.document_name = ""
 
-tab_chat, tab_upload, tab_library = st.tabs([
-    "💬 AI Chat",
-    "📤 Upload Documents",
-    "📚 My Library"
+        st.success("Document Context Cleared")
+
+
+# ==========================================
+# MAIN TABS
+# ==========================================
+
+tab1, tab2, tab3 = st.tabs([
+    "💬 AI CHAT",
+    "📤 UPLOAD DOCUMENT",
+    "📚 MY LIBRARY"
 ])
 
 
-# ---------------- AI CHAT ----------------
+# ==========================================
+# AI CHAT
+# ==========================================
 
-with tab_chat:
+with tab1:
 
-    st.subheader("Ask AYUB AI")
+    st.subheader("💬 Ask AYUB AI")
+
+    if st.session_state.document_name:
+
+        st.success(
+            "Loaded Document: "
+            + st.session_state.document_name
+        )
 
     for message in st.session_state.messages:
 
         with st.chat_message(message["role"]):
+
             st.markdown(message["content"])
 
     question = st.chat_input(
-        "अपना सवाल यहाँ लिखें..."
+        "Ask anything..."
     )
 
     if question:
@@ -286,7 +366,7 @@ with tab_chat:
 
         with st.chat_message("assistant"):
 
-            with st.spinner("AYUB AI सोच रहा है..."):
+            with st.spinner("AYUB AI is thinking..."):
 
                 try:
 
@@ -299,8 +379,10 @@ with tab_chat:
                         for m in history
                     )
 
-                    document_context = (
-                        st.session_state.document_context[:25000]
+                    context = (
+                        st.session_state.document_context[
+                            :MAX_CONTEXT_CHARS
+                        ]
                     )
 
                     prompt = f"""
@@ -308,21 +390,22 @@ You are AYUB AI, a helpful personal AI assistant.
 
 Answer in the same language as the user.
 
-Explain clearly and accurately.
+Explain concepts clearly and accurately.
 
-For Chemistry questions:
+For Chemistry:
 - Use correct scientific terminology.
 - Give balanced chemical equations.
-- Explain numericals step by step.
-- Use examples suitable for Class 11 and 12 students.
+- Explain numerical problems step by step.
+- Give examples suitable for Class 11 and Class 12.
+- Help teachers prepare notes, questions and worksheets.
 
-DOCUMENT CONTEXT:
-{document_context}
+LOADED DOCUMENT:
+{context}
 
 CONVERSATION:
 {conversation}
 
-Now give the next assistant response.
+Now provide the next assistant response.
 """
 
                     response = client.models.generate_content(
@@ -330,7 +413,10 @@ Now give the next assistant response.
                         contents=prompt
                     )
 
-                    answer = response.text or "उत्तर नहीं मिल पाया।"
+                    answer = (
+                        response.text
+                        or "Sorry, answer नहीं मिल पाया।"
+                    )
 
                     st.markdown(answer)
 
@@ -342,21 +428,19 @@ Now give the next assistant response.
                 except Exception as e:
 
                     st.error("AI Error")
-                    st.caption(str(e))
+                    st.code(str(e))
 
 
-# ---------------- UPLOAD DOCUMENTS ----------------
+# ==========================================
+# UPLOAD DOCUMENT
+# ==========================================
 
-with tab_upload:
+with tab2:
 
-    st.subheader("📤 Upload Documents")
-
-    st.write(
-        "PDF, Word, Excel और TXT Files अपनी Private Library में Save करें।"
-    )
+    st.subheader("📤 Save Documents to AYUB AI Library")
 
     uploaded_file = st.file_uploader(
-        "अपनी File चुनें",
+        "Select PDF, Word, Excel or TXT",
         type=["pdf", "docx", "xlsx", "txt"]
     )
 
@@ -374,6 +458,8 @@ with tab_upload:
 
         col1, col2 = st.columns(2)
 
+        # READ DOCUMENT
+
         with col1:
 
             if st.button("📖 Read with AI"):
@@ -383,60 +469,89 @@ with tab_upload:
                     file_bytes
                 )
 
-                if content and not content.startswith(
-                    "Document पढ़ने में समस्या"
-                ):
-
-                    st.session_state.document_context = content
-
-                    st.success(
-                        "Document पढ़ लिया गया। अब Chat में सवाल पूछें।"
-                    )
-
-                else:
+                if content.startswith("Document Reading Error"):
 
                     st.error(content)
 
-        with col2:
+                else:
 
-            if st.button("☁️ Save to My Library"):
+                    st.session_state.document_context = content
 
-                try:
-
-                    saved_path = upload_to_library(
-                        uploaded_file.name,
-                        file_bytes
+                    st.session_state.document_name = (
+                        uploaded_file.name
                     )
 
                     st.success(
-                        "File आपकी AYUB AI Library में Save हो गई।"
+                        "Document AI में Load हो गया।"
                     )
 
-                    st.write("Saved File:", saved_path)
+        # SAVE DOCUMENT
+
+        with col2:
+
+            if st.button(
+                "☁️ Save to My Library",
+                type="primary"
+            ):
+
+                try:
+
+                    with st.spinner(
+                        "Saving document to Library..."
+                    ):
+
+                        saved_name = upload_to_library(
+                            uploaded_file.name,
+                            file_bytes
+                        )
+
+                    st.success(
+                        "Document Successfully Saved!"
+                    )
+
+                    st.write("Saved File:", saved_name)
+
+                    st.session_state.library_files = []
 
                 except Exception as e:
 
-                    st.error("Upload Error")
-                    st.caption(str(e))
+                    st.error("Upload Failed")
+
+                    st.code(str(e))
+
+                    st.info(
+                        "Bucket name, Storage permissions और "
+                        "Supabase configuration जाँचें।"
+                    )
 
 
-# ---------------- MY LIBRARY ----------------
+# ==========================================
+# MY LIBRARY
+# ==========================================
 
-with tab_library:
+with tab3:
 
-    st.subheader("📚 My Private Library")
+    st.subheader("📚 AYUB AI Private Library")
 
     if st.button("🔄 Refresh Library"):
 
-        st.rerun()
+        st.session_state.library_files = []
 
     try:
 
-        files = get_library_files()
+        if not st.session_state.library_files:
+
+            st.session_state.library_files = (
+                get_library_files()
+            )
+
+        files = st.session_state.library_files
 
         if not files:
 
-            st.info("आपकी Library अभी खाली है।")
+            st.info(
+                "आपकी Library अभी खाली है।"
+            )
 
         else:
 
@@ -449,62 +564,113 @@ with tab_library:
             if file_names:
 
                 selected_file = st.selectbox(
-                    "अपनी Library से Document चुनें",
+                    "Select Your Document",
                     file_names
                 )
 
-                if st.button("📖 Open Document with AI"):
+                col1, col2 = st.columns(2)
 
-                    with st.spinner("Document खोला जा रहा है..."):
+                with col1:
+
+                    if st.button(
+                        "📖 Open with AI",
+                        type="primary"
+                    ):
+
+                        with st.spinner(
+                            "Opening Document..."
+                        ):
+
+                            try:
+
+                                data = download_from_library(
+                                    selected_file
+                                )
+
+                                content = read_document(
+                                    selected_file,
+                                    data
+                                )
+
+                                if content.startswith(
+                                    "Document Reading Error"
+                                ):
+
+                                    st.error(content)
+
+                                else:
+
+                                    st.session_state.document_context = (
+                                        content
+                                    )
+
+                                    st.session_state.document_name = (
+                                        selected_file
+                                    )
+
+                                    st.success(
+                                        "Document AI में Load हो गया। "
+                                        "अब AI Chat में सवाल पूछें।"
+                                    )
+
+                            except Exception as e:
+
+                                st.error("Download Error")
+                                st.code(str(e))
+
+                with col2:
+
+                    if st.button("🗑️ Delete Document"):
 
                         try:
 
-                            file_bytes = download_from_library(
-                                selected_file
+                            delete_from_library(selected_file)
+
+                            st.success(
+                                "Document Deleted Successfully."
                             )
 
-                            content = read_document(
-                                selected_file,
-                                file_bytes
-                            )
+                            st.session_state.library_files = []
 
-                            if content and not content.startswith(
-                                "Document पढ़ने में समस्या"
+                            if (
+                                st.session_state.document_name
+                                == selected_file
                             ):
 
-                                st.session_state.document_context = content
+                                st.session_state.document_context = ""
+                                st.session_state.document_name = ""
 
-                                st.success(
-                                    "Document AI में Load हो गया। "
-                                    "अब AI Chat में सवाल पूछें।"
-                                )
-
-                            else:
-
-                                st.error(content)
+                            st.rerun()
 
                         except Exception as e:
 
-                            st.error("Download Error")
-                            st.caption(str(e))
+                            st.error("Delete Error")
+                            st.code(str(e))
 
                 st.divider()
 
-                st.write("### आपके Saved Documents")
+                st.write("### Saved Documents")
 
-                for name in file_names:
-                    st.write("📄 " + name)
+                for item in files:
+
+                    if item.get("name"):
+
+                        st.write(
+                            "📄 " + item["name"]
+                        )
 
     except Exception as e:
 
-        st.error("Library Load Error")
-        st.caption(str(e))
+        st.error("Library Error")
+        st.code(str(e))
 
 
-# ---------------- FOOTER ----------------
+# ==========================================
+# FOOTER
+# ==========================================
 
 st.divider()
 
 st.caption(
-    "AYUB AI | Personal AI Assistant"
+    "🤖 AYUB AI | Your Personal AI Assistant"
 )
