@@ -33,7 +33,7 @@ st.caption("Your Personal AI Assistant")
 # ==========================================
 
 BUCKET_NAME = "ayub-ai-library"
-MODEL = "gemini-2.5-flash"
+model="gemini-3.5-flash-lite"
 
 MAX_CONTEXT_CHARS = 25000
 
