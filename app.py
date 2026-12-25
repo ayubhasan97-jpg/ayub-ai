@@ -1,190 +1,346 @@
+
 import streamlit as st
+import time
+import io
 from google import genai
 from pypdf import PdfReader
 from docx import Document
 from openpyxl import load_workbook
-from io import BytesIO
+
+# ---------------- PAGE SETTINGS ----------------
 
 st.set_page_config(
     page_title="AYUB AI",
-    page_icon="🤖"
+    page_icon="🤖",
+    layout="wide"
 )
+
+# ---------------- APP DESIGN ----------------
 
 st.title("🤖 AYUB AI")
-st.caption("Your Personal AI Assistant")
+st.caption("Your Personal Digital Assistant")
 
-# LOGIN
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
+# ---------------- LOGIN SYSTEM ----------------
 
-if not st.session_state.authenticated:
-    st.subheader("🔐 Personal Login")
-    password = st.text_input("Enter password", type="password")
+def check_login():
+    if "logged_in" not in st.session_state:
+        st.session_state.logged_in = False
+
+    if st.session_state.logged_in:
+        return True
+
+    st.subheader("🔐 Login to AYUB AI")
+
+    password = st.text_input(
+        "Enter your password",
+        type="password"
+    )
 
     if st.button("Login"):
-        if password == st.secrets["APP_PASSWORD"]:
-            st.session_state.authenticated = True
-            st.rerun()
-        else:
-            st.error("Incorrect password")
+        try:
+            correct_password = st.secrets["APP_PASSWORD"]
 
+            if password == correct_password:
+                st.session_state.logged_in = True
+                st.rerun()
+            else:
+                st.error("Incorrect password!")
+
+        except Exception:
+            st.error("APP_PASSWORD is not configured in Streamlit Secrets.")
+
+    return False
+
+
+if not check_login():
     st.stop()
 
-# GEMINI CONNECTION
-client = genai.Client(
-    api_key=st.secrets["GEMINI_API_KEY"]
-)
+# ---------------- GEMINI CONNECTION ----------------
 
-SYSTEM_PROMPT = """
-You are AYUB AI.
-Your owner's name is Ayub Hasan.
-You are a helpful personal assistant.
-You understand Hindi and English.
-You help with Chemistry, education,
-documents and personal productivity.
-When documents are uploaded, answer
-using their actual contents.
-Never invent information from documents.
-"""
+try:
+    api_key = st.secrets["GEMINI_API_KEY"]
+    client = genai.Client(api_key=api_key)
+
+except Exception:
+    st.error("Gemini API key not found. Please check Streamlit Secrets.")
+    st.stop()
+
+
+MODEL_NAME = "gemini-3.8-flash"
+
+# ---------------- SESSION MEMORY ----------------
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# SIDEBAR
+if "document_context" not in st.session_state:
+    st.session_state.document_context = ""
+
+if "uploaded_names" not in st.session_state:
+    st.session_state.uploaded_names = []
+
+
+# ---------------- DOCUMENT READER ----------------
+
+def read_pdf(file):
+    reader = PdfReader(file)
+    text = ""
+
+    for page in reader.pages:
+        text += page.extract_text() or ""
+        text += "\n"
+
+    return text
+
+
+def read_word(file):
+    document = Document(file)
+    text = ""
+
+    for paragraph in document.paragraphs:
+        text += paragraph.text + "\n"
+
+    for table in document.tables:
+        for row in table.rows:
+            text += " | ".join(
+                cell.text for cell in row.cells
+            ) + "\n"
+
+    return text
+
+
+def read_excel(file):
+    workbook = load_workbook(
+        file,
+        data_only=True,
+        read_only=True
+    )
+
+    text = ""
+
+    for sheet in workbook.worksheets:
+        text += f"\nSheet: {sheet.title}\n"
+
+        for row in sheet.iter_rows(values_only=True):
+            values = [
+                str(value) if value is not None else ""
+                for value in row
+            ]
+
+            if any(values):
+                text += " | ".join(values) + "\n"
+
+    return text
+
+
+def extract_file_text(file):
+    file_name = file.name.lower()
+
+    if file_name.endswith(".pdf"):
+        return read_pdf(file)
+
+    elif file_name.endswith(".docx"):
+        return read_word(file)
+
+    elif file_name.endswith(".xlsx"):
+        return read_excel(file)
+
+    elif file_name.endswith(".txt"):
+        return file.getvalue().decode(
+            "utf-8",
+            errors="ignore"
+        )
+
+    else:
+        return "Unsupported file format."
+
+
+# ---------------- SIDEBAR ----------------
+
 with st.sidebar:
-    st.header("AYUB AI Menu")
+    st.header("⚙️ AYUB AI Settings")
 
-    if st.button("Logout"):
-        st.session_state.authenticated = False
+    st.write("Welcome to your personal AI assistant.")
+
+    if st.button("🗑️ Clear Chat"):
         st.session_state.messages = []
         st.rerun()
 
-    if st.button("Clear Chat"):
+    if st.button("🚪 Logout"):
+        st.session_state.logged_in = False
         st.session_state.messages = []
         st.rerun()
 
-# DOCUMENT UPLOAD
-st.subheader("📁 Upload Your Documents")
+    st.divider()
 
-uploaded_files = st.file_uploader(
-    "Upload PDF, Word or Excel files",
-    type=["pdf", "docx", "xlsx"],
-    accept_multiple_files=True
-)
+    st.subheader("📁 Upload Documents")
 
-document_context = ""
+    uploaded_files = st.file_uploader(
+        "Upload PDF, Word, Excel or TXT",
+        type=["pdf", "docx", "xlsx", "txt"],
+        accept_multiple_files=True
+    )
 
-if uploaded_files:
-    for file in uploaded_files:
-        try:
-            if file.size > 10 * 1024 * 1024:
-                st.warning(file.name + " is larger than 10 MB.")
-                continue
+    if st.button("Read Uploaded Files"):
+        if not uploaded_files:
+            st.warning("Please upload at least one file.")
+        else:
+            combined_text = ""
+            file_names = []
 
-            content = ""
+            with st.spinner("Reading your documents..."):
 
-            if file.name.endswith(".pdf"):
-                pdf = PdfReader(BytesIO(file.getvalue()))
+                for file in uploaded_files:
+                    try:
+                        file_text = extract_file_text(file)
 
-                for page in pdf.pages:
-                    content += page.extract_text() or ""
+                        combined_text += (
+                            f"\n\nDOCUMENT: {file.name}\n"
+                            f"{file_text}\n"
+                        )
 
-            elif file.name.endswith(".docx"):
-                doc = Document(BytesIO(file.getvalue()))
-                content = "\n".join(
-                    p.text for p in doc.paragraphs
+                        file_names.append(file.name)
+
+                    except Exception as e:
+                        st.error(
+                            f"Could not read {file.name}: {e}"
+                        )
+
+                # Keep document context within a practical limit
+                st.session_state.document_context = (
+                    combined_text[:30000]
                 )
 
-            elif file.name.endswith(".xlsx"):
-                wb = load_workbook(
-                    BytesIO(file.getvalue()),
-                    read_only=True,
-                    data_only=True
-                )
+                st.session_state.uploaded_names = file_names
 
-                for sheet in wb.worksheets:
-                    content += "\nSheet: " + sheet.title + "\n"
+            st.success("Documents processed successfully!")
 
-                    for row in sheet.iter_rows(values_only=True):
-                        content += " | ".join(
-                            str(v) if v is not None else ""
-                            for v in row
-                        ) + "\n"
+    if st.session_state.uploaded_names:
+        st.write("**Loaded documents:**")
 
-                wb.close()
+        for name in st.session_state.uploaded_names:
+            st.write("📄 " + name)
 
-            document_context += (
-                "\nDOCUMENT: " + file.name + "\n"
-                + content[:12000] + "\n"
-            )
+    st.divider()
+    st.caption("AYUB AI | Personal Assistant")
 
-            st.success("Read: " + file.name)
 
-        except Exception as e:
-            st.error("Could not read " + file.name + ": " + str(e))
+# ---------------- CHAT HISTORY DISPLAY ----------------
 
-    document_context = document_context[:30000]
+st.subheader("💬 Chat with AYUB AI")
 
-    st.info("Uploaded documents are available for this session.")
-
-# CHAT HISTORY
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
 
-# CHAT INPUT
-prompt = st.chat_input("Ask AYUB AI anything...")
 
-if prompt:
-    st.session_state.messages.append(
-        {"role": "user", "content": prompt}
-    )
+# ---------------- GEMINI RESPONSE FUNCTION ----------------
 
-    with st.chat_message("user"):
-        st.markdown(prompt)
+def get_ai_response(prompt):
 
-    with st.chat_message("assistant"):
-        try:
-            history = SYSTEM_PROMPT
+    conversation = []
 
-            if document_context:
-                history += (
-                    "\n\nUPLOADED DOCUMENT CONTENT:\n"
-                    + document_context
-                )
-
-            for msg in st.session_state.messages[-12:]:
-                history += (
-                    "\n" + msg["role"] + ": "
-                    + msg["content"]
-                )
-
-            
-            )
-import time
-
-response = None
-
-for attempt in range(3):
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.8-flash",
-            contents=history
+    for message in st.session_state.messages:
+        role = (
+            "Assistant"
+            if message["role"] == "assistant"
+            else "User"
         )
-        break
-    except Exception as e:
-        if "503" in str(e) and attempt < 2:
-            time.sleep(3 * (attempt + 1))
-        else:
-            raise
 
+        conversation.append(
+            f"{role}: {message['content']}"
+        )
 
-            answer = response.text
-            st.markdown(answer)
+    history_text = "\n\n".join(conversation)
 
-            st.session_state.messages.append(
-                {"role": "assistant", "content": answer}
+    document_text = st.session_state.document_context
+
+    final_prompt = f"""
+You are AYUB AI, a helpful personal AI assistant.
+
+Give clear, accurate and useful answers.
+Reply in the language used by the user.
+If the user asks about uploaded documents, use the document
+content provided below. Do not invent information that is
+not present in the documents.
+
+UPLOADED DOCUMENTS:
+{document_text}
+
+PREVIOUS CONVERSATION:
+{history_text}
+
+NEW USER QUESTION:
+{prompt}
+
+YOUR ANSWER:
+"""
+
+    response = None
+
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=MODEL_NAME,
+                contents=final_prompt
             )
+
+            if response and response.text:
+                return response.text
+
+            raise Exception("Gemini returned an empty response.")
 
         except Exception as e:
-            st.error("AI Error: " + str(e))
+            error_text = str(e).upper()
+
+            temporary_error = (
+                "503" in error_text
+                or "UNAVAILABLE" in error_text
+                or "429" in error_text
+                or "RESOURCE_EXHAUSTED" in error_text
+                or "500" in error_text
+            )
+
+            if temporary_error and attempt < 2:
+                time.sleep(3 * (attempt + 1))
+            else:
+                raise e
+
+
+# ---------------- USER CHAT INPUT ----------------
+
+user_prompt = st.chat_input(
+    "Ask anything to AYUB AI..."
+)
+
+if user_prompt:
+
+    st.session_state.messages.append({
+        "role": "user",
+        "content": user_prompt
+    })
+
+    with st.chat_message("user"):
+        st.markdown(user_prompt)
+
+    with st.chat_message("assistant"):
+
+        with st.spinner("AYUB AI is thinking..."):
+
+            try:
+                answer = get_ai_response(user_prompt)
+
+                st.markdown(answer)
+
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": answer
+                })
+
+            except Exception as e:
+                st.error(
+                    "AI is temporarily unavailable. "
+                    "Please try again after some time."
+                )
+
+                st.caption(f"Technical details: {str(e)}")
