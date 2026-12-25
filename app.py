@@ -159,10 +159,25 @@ if prompt:
                     + msg["content"]
                 )
 
-            response = client.models.generate_content(
-                model="gemini-3.8-flash",
-                contents=history
+            
             )
+import time
+
+response = None
+
+for attempt in range(3):
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.8-flash",
+            contents=history
+        )
+        break
+    except Exception as e:
+        if "503" in str(e) and attempt < 2:
+            time.sleep(3 * (attempt + 1))
+        else:
+            raise
+
 
             answer = response.text
             st.markdown(answer)
