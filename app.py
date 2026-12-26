@@ -87,6 +87,7 @@ def get_supabase_config():
     return url, key
 
 
+
 def storage_request(method, endpoint, **kwargs):
 
     url, key = get_supabase_config()
@@ -99,9 +100,7 @@ def storage_request(method, endpoint, **kwargs):
     if "headers" in kwargs:
         headers.update(kwargs.pop("headers"))
 
-    full_url = (
-        url + "/storage/v1" + endpoint
-    )
+    full_url = url + "/storage/v1" + endpoint
 
     try:
         response = httpx.request(
@@ -113,13 +112,13 @@ def storage_request(method, endpoint, **kwargs):
         )
 
         if response.status_code >= 400:
-    raise RuntimeError(
-        f"HTTP: {response.status_code}\n"
-        f"URL: {response.request.url}\n"
-        f"METHOD: {response.request.method}\n"
-        f"CONTENT TYPE: {response.headers.get('content-type')}\n"
-        f"RESPONSE: {response.text[:1000]}"
-    )
+            raise RuntimeError(
+                f"HTTP: {response.status_code}\n"
+                f"URL: {response.request.url}\n"
+                f"METHOD: {response.request.method}\n"
+                f"CONTENT TYPE: {response.headers.get('content-type')}\n"
+                f"RESPONSE: {response.text[:1000]}"
+            )
 
         return response
 
@@ -127,6 +126,7 @@ def storage_request(method, endpoint, **kwargs):
         raise RuntimeError(
             f"Supabase Network Error: {str(e)}"
         )
+
 
 
 # =====================================
