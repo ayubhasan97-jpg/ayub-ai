@@ -1,21 +1,18 @@
 
 import streamlit as st
+import httpx
 import io
 import os
-import time
 import uuid
 import mimetypes
-
+from urllib.parse import quote
 from google import genai
-from supabase import create_client
-
 from pypdf import PdfReader
 from docx import Document
 from openpyxl import load_workbook
 
-
 # =====================================
-# PAGE CONFIG
+# PAGE SETTINGS
 # =====================================
 
 st.set_page_config(
@@ -31,162 +28,102 @@ BUCKET_NAME = "ayub-ai-library"
 MODEL = "gemini-3.5-flash-lite"
 MAX_CONTEXT_CHARS = 25000
 
-
-# =====================================
-# SESSION
-# =====================================
-
-defaults = {
-    "logged_in": False,
-    "messages": [],
-    "document_context": "",
-    "document_name": "",
-    "library_files": []
-}
-
-for key, value in defaults.items():
-    if key not in st.session_state:
-        st.session_state[key] = value
-
-
 # =====================================
 # SECRETS
 # =====================================
 
 def get_secret(name):
-    return st.secrets.get(name, None)
+    try:
+        value = st.secrets.get(name, "")
+        if value:
+            return str(value)
+    except Exception:
+        pass
+
+    return os.getenv(name, "")
 
 
 # =====================================
-# LOGIN
+# PASSWORD LOGIN
 # =====================================
 
-APP_PASSWORD = get_secret("APP_PASSWORD")
+password = get_secret("APP_PASSWORD")
 
-if not APP_PASSWORD:
-    st.error("APP_PASSWORD missing in Secrets.")
-    st.stop()
+if password:
+    if not st.session_state.get("logged_in", False):
+        st.subheader("🔐 AYUB AI Login")
 
-if not st.session_state.logged_in:
+        entered = st.text_input(
+            "Enter Password",
+            type="password"
+        )
 
-    st.subheader("🔐 Login")
+        if st.button("Login"):
+            if entered == password:
+                st.session_state.logged_in = True
+                st.rerun()
+            else:
+                st.error("Incorrect Password")
 
-    password = st.text_input(
-        "Enter Password",
-        type="password"
-    )
-
-    if st.button("Login"):
-
-        if password == APP_PASSWORD:
-            st.session_state.logged_in = True
-            st.rerun()
-        else:
-            st.error("Incorrect Password")
-
-    st.stop()
-
+        st.stop()
 
 # =====================================
-# SUPABASE
+# SUPABASE CONFIGURATION
 # =====================================
 
-@st.cache_resource
-def get_supabase():
+def get_supabase_config():
 
-    url = get_secret("SUPABASE_URL")
+    url = get_secret("SUPABASE_URL").rstrip("/")
     key = get_secret("SUPABASE_KEY")
 
     if not url or not key:
         raise ValueError("Supabase Secrets missing.")
 
-    return create_client(url, key)
+    if "/rest/v1" in url or "/storage/v1" in url:
+        raise ValueError(
+            "SUPABASE_URL must be the base Project URL only."
+        )
+
+    return url, key
 
 
-try:
-    supabase = get_supabase()
-except Exception as e:
-    st.error("Supabase Connection Error")
-    st.code(str(e))
-    st.stop()
+def storage_request(method, endpoint, **kwargs):
 
+    url, key = get_supabase_config()
 
-# =====================================
-# GEMINI
-# =====================================
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}"
+    }
 
-def get_ai():
+    if "headers" in kwargs:
+        headers.update(kwargs.pop("headers"))
 
-    key = get_secret("GEMINI_API_KEY")
-
-    if not key:
-        raise ValueError("GEMINI_API_KEY missing.")
-
-    return genai.Client(api_key=key)
-
-
-# =====================================
-# DOCUMENT READER
-# =====================================
-
-def read_document(file_name, file_bytes):
-
-    ext = os.path.splitext(file_name)[1].lower()
+    full_url = (
+        url + "/storage/v1" + endpoint
+    )
 
     try:
+        response = httpx.request(
+            method,
+            full_url,
+            headers=headers,
+            timeout=60,
+            **kwargs
+        )
 
-        if ext == ".pdf":
-
-            reader = PdfReader(io.BytesIO(file_bytes))
-
-            return "\n".join(
-                page.extract_text() or ""
-                for page in reader.pages
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"Supabase HTTP {response.status_code}: "
+                f"{response.text[:1000]}"
             )
 
-        elif ext == ".docx":
+        return response
 
-            doc = Document(io.BytesIO(file_bytes))
-
-            return "\n".join(
-                p.text for p in doc.paragraphs
-            )
-
-        elif ext == ".xlsx":
-
-            wb = load_workbook(
-                io.BytesIO(file_bytes),
-                data_only=True
-            )
-
-            output = []
-
-            for sheet in wb.worksheets:
-
-                output.append("Sheet: " + sheet.title)
-
-                for row in sheet.iter_rows(values_only=True):
-
-                    output.append(
-                        " | ".join(
-                            str(cell) if cell is not None else ""
-                            for cell in row
-                        )
-                    )
-
-            return "\n".join(output)
-
-        elif ext == ".txt":
-
-            return file_bytes.decode(
-                "utf-8",
-                errors="replace"
-            )
-
-        return "Unsupported file format."
-
-    except Exception as e:
-        return "Document Reading Error: " + str(e)
+    except httpx.RequestError as e:
+        raise RuntimeError(
+            f"Supabase Network Error: {str(e)}"
+        )
 
 
 # =====================================
@@ -197,21 +134,16 @@ def make_safe_name(file_name):
 
     name = os.path.basename(file_name)
 
-    name = name.replace("/", "_").replace("\\", "_")
-
     return (
-        str(int(time.time()))
+        uuid.uuid4().hex[:10]
         + "_"
-        + uuid.uuid4().hex[:8]
-        + "_"
-        + name
+        + name.replace(" ", "_")
     )
 
 
 # =====================================
-# UPLOAD
+# UPLOAD FILE
 # =====================================
-
 
 def upload_to_library(file_name, file_bytes):
 
@@ -222,125 +154,180 @@ def upload_to_library(file_name, file_bytes):
     if not mime_type:
         mime_type = "application/octet-stream"
 
-    try:
-        result = supabase.storage.from_(BUCKET_NAME).upload(
-            path=safe_name,
-            file=file_bytes,
-            file_options={
-                "content-type": mime_type,
-                "cache-control": "3600",
-                "upsert": "false"
-            }
-        )
+    encoded_name = quote(safe_name, safe="/")
 
-        return safe_name
+    response = storage_request(
+        "POST",
+        f"/object/{BUCKET_NAME}/{encoded_name}",
+        content=file_bytes,
+        headers={
+            "Content-Type": mime_type,
+            "x-upsert": "true",
+            "cache-control": "3600"
+        }
+    )
 
-    except Exception as e:
-        raise RuntimeError(
-            f"Upload API Error: {type(e).__name__}: {e}"
-        )
-
-
-    except Exception as e:
-
-        raise RuntimeError(
-            "Supabase Upload Failed: " + str(e)
-        )
+    return safe_name
 
 
 # =====================================
-# LIST FILES
+# LIST LIBRARY
 # =====================================
 
 def get_library_files():
 
-    try:
+    response = storage_request(
+        "POST",
+        f"/object/list/{BUCKET_NAME}",
+        json={
+            "prefix": "",
+            "limit": 100,
+            "offset": 0,
+            "sortBy": {
+                "column": "name",
+                "order": "asc"
+            }
+        }
+    )
 
-        return supabase.storage.from_(
-            BUCKET_NAME
-        ).list()
-
-    except Exception as e:
-
-        raise RuntimeError(
-            "Library List Error: " + str(e)
-        )
+    return response.json()
 
 
 # =====================================
-# DOWNLOAD
+# DOWNLOAD FILE
 # =====================================
 
 def download_from_library(file_name):
 
-    try:
+    encoded_name = quote(file_name, safe="/")
 
-        result = supabase.storage.from_(
-            BUCKET_NAME
-        ).download(file_name)
+    response = storage_request(
+        "GET",
+        f"/object/{BUCKET_NAME}/{encoded_name}"
+    )
 
-        return bytes(result)
-
-    except Exception as e:
-
-        raise RuntimeError(
-            "Download Failed: " + str(e)
-        )
+    return response.content
 
 
 # =====================================
-# DELETE
+# DELETE FILE
 # =====================================
 
 def delete_from_library(file_name):
 
+    response = storage_request(
+        "DELETE",
+        f"/object/{BUCKET_NAME}",
+        json={
+            "prefixes": [file_name]
+        }
+    )
+
+    return response
+
+
+# =====================================
+# READ DOCUMENT
+# =====================================
+
+def read_document(file_name, file_bytes):
+
+    ext = os.path.splitext(file_name)[1].lower()
+
+    text = ""
+
     try:
 
-        return supabase.storage.from_(
-            BUCKET_NAME
-        ).remove([file_name])
+        if ext == ".pdf":
+
+            pdf = PdfReader(io.BytesIO(file_bytes))
+
+            for page in pdf.pages:
+                text += (page.extract_text() or "") + "\n"
+
+        elif ext == ".docx":
+
+            doc = Document(io.BytesIO(file_bytes))
+
+            for paragraph in doc.paragraphs:
+                text += paragraph.text + "\n"
+
+            for table in doc.tables:
+                for row in table.rows:
+                    text += " | ".join(
+                        cell.text for cell in row.cells
+                    ) + "\n"
+
+        elif ext == ".xlsx":
+
+            workbook = load_workbook(
+                io.BytesIO(file_bytes),
+                data_only=True
+            )
+
+            for sheet in workbook.worksheets:
+
+                text += f"\nSheet: {sheet.title}\n"
+
+                for row in sheet.iter_rows(values_only=True):
+
+                    text += " | ".join(
+                        str(cell) if cell is not None else ""
+                        for cell in row
+                    ) + "\n"
+
+        elif ext == ".txt":
+
+            text = file_bytes.decode(
+                "utf-8",
+                errors="replace"
+            )
+
+        else:
+            raise ValueError("Unsupported file format.")
+
+        return text[:MAX_CONTEXT_CHARS]
 
     except Exception as e:
-
         raise RuntimeError(
-            "Delete Failed: " + str(e)
+            f"Document Reading Error: {str(e)}"
         )
 
 
 # =====================================
-# SIDEBAR
+# GEMINI AI
 # =====================================
 
-with st.sidebar:
+def ask_ai(prompt):
 
-    st.header("⚙️ AYUB AI")
+    key = get_secret("GEMINI_API_KEY")
 
-    st.success("AI Assistant Active")
+    if not key:
+        raise ValueError("GEMINI_API_KEY missing.")
 
-    if st.button("Logout"):
+    client = genai.Client(api_key=key)
 
-        st.session_state.logged_in = False
-        st.session_state.messages = []
-        st.session_state.document_context = ""
-        st.session_state.document_name = ""
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=prompt
+    )
 
-        st.rerun()
-
-    if st.button("Clear Chat"):
-
-        st.session_state.messages = []
-        st.rerun()
-
-    if st.button("Clear Loaded Document"):
-
-        st.session_state.document_context = ""
-        st.session_state.document_name = ""
-
-        st.success("Document cleared.")
+    return response.text or "No response received."
 
 
 # =====================================
-# TABS
+# SESSION STATE
+# =====================================
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+if "library_context" not in st.session_state:
+    st.session_state.library_context = ""
+
+
+# =====================================
+# MAIN TABS
 # =====================================
 
 tab1, tab2, tab3 = st.tabs([
@@ -351,18 +338,12 @@ tab1, tab2, tab3 = st.tabs([
 
 
 # =====================================
-# AI CHAT
+# TAB 1: AI CHAT
 # =====================================
 
 with tab1:
 
     st.subheader("Ask AYUB AI")
-
-    if st.session_state.document_name:
-
-        st.success(
-            "Loaded: " + st.session_state.document_name
-        )
 
     for message in st.session_state.messages:
 
@@ -381,52 +362,36 @@ with tab1:
         with st.chat_message("user"):
             st.markdown(question)
 
-        with st.chat_message("assistant"):
+        history = ""
 
-            try:
+        for msg in st.session_state.messages[-10:-1]:
+            history += (
+                msg["role"] + ": "
+                + msg["content"] + "\n"
+            )
 
-                with st.spinner("Thinking..."):
-
-                    client = get_ai()
-
-                    history = st.session_state.messages[-8:]
-
-                    conversation = "\n".join(
-                        f'{m["role"]}: {m["content"]}'
-                        for m in history
-                    )
-
-                    context = st.session_state.document_context[
-                        :MAX_CONTEXT_CHARS
-                    ]
-
-                    prompt = f"""
+        prompt = f"""
 You are AYUB AI, a helpful personal assistant.
 
-Answer in the same language as the user.
+Answer in the language used by the user.
+Give clear and accurate answers.
 
-For Chemistry, explain concepts accurately
-with equations and step-by-step solutions.
+DOCUMENT CONTEXT:
+{st.session_state.library_context}
 
-DOCUMENT:
-{context}
+PREVIOUS CONVERSATION:
+{history}
 
-CONVERSATION:
-{conversation}
-
-Answer the user's latest question.
+USER QUESTION:
+{question}
 """
 
-                    response = client.models.generate_content(
-                        model=MODEL,
-                        contents=prompt
-                    )
+        with st.chat_message("assistant"):
 
-                    answer = (
-                        response.text
-                        or "No answer received."
-                    )
+            with st.spinner("AYUB AI is thinking..."):
 
+                try:
+                    answer = ask_ai(prompt)
                     st.markdown(answer)
 
                     st.session_state.messages.append({
@@ -434,196 +399,153 @@ Answer the user's latest question.
                         "content": answer
                     })
 
-            except Exception as e:
+                except Exception as e:
+                    st.error(f"AI Error: {str(e)}")
 
-                st.error("AI Error")
-                st.code(str(e))
+
+    if st.button("Clear Chat"):
+        st.session_state.messages = []
+        st.rerun()
 
 
 # =====================================
-# UPLOAD DOCUMENT
+# TAB 2: UPLOAD DOCUMENT
 # =====================================
 
 with tab2:
 
-    st.subheader("📤 Upload to My Library")
+    st.subheader("Upload to My Library")
 
     uploaded_file = st.file_uploader(
-        "Select Document",
+        "Select PDF, Word, Excel or TXT",
         type=["pdf", "docx", "xlsx", "txt"]
     )
 
     if uploaded_file:
 
-        file_bytes = uploaded_file.getvalue()
-
         st.write("File:", uploaded_file.name)
 
-        st.write(
-            "Size:",
-            round(len(file_bytes) / 1024, 2),
-            "KB"
-        )
+        if st.button("Save to My Library"):
 
-        col1, col2 = st.columns(2)
+            try:
 
-        with col1:
+                file_bytes = uploaded_file.getvalue()
 
-            if st.button("📖 Read with AI"):
+                with st.spinner("Uploading..."):
 
-                content = read_document(
-                    uploaded_file.name,
-                    file_bytes
-                )
+                    saved_name = upload_to_library(
+                        uploaded_file.name,
+                        file_bytes
+                    )
 
-                if content.startswith("Document Reading Error"):
+                st.success("File saved successfully!")
 
-                    st.error(content)
+                st.write("Saved name:", saved_name)
 
-                else:
+            except Exception as e:
 
-                    st.session_state.document_context = content
-                    st.session_state.document_name = uploaded_file.name
-
-                    st.success("Document loaded into AI.")
-
-
-        with col2:
-
-            if st.button(
-                "☁️ Save to My Library",
-                type="primary"
-            ):
-
-                try:
-
-                    with st.spinner("Uploading..."):
-
-                        saved_name = upload_to_library(
-                            uploaded_file.name,
-                            file_bytes
-                        )
-
-                    st.success("Document saved successfully!")
-
-                    st.write("Saved as:", saved_name)
-
-                    st.session_state.library_files = []
-
-                except Exception as e:
-
-                    st.error("UPLOAD FAILED")
-                    st.exception(e)
+                st.error("Upload Failed")
+                st.exception(e)
 
 
 # =====================================
-# MY LIBRARY
+# TAB 3: MY LIBRARY
 # =====================================
 
 with tab3:
 
-    st.subheader("📚 Private Document Library")
+    st.subheader("📚 My Document Library")
 
-    if st.button("🔄 Refresh Library"):
+    if st.button("Refresh Library"):
 
-        st.session_state.library_files = []
+        st.session_state.refresh_library = True
 
     try:
 
-        if not st.session_state.library_files:
+        files = get_library_files()
 
-            st.session_state.library_files = get_library_files()
-
-        files = st.session_state.library_files or []
-
-        file_names = [
-            item["name"]
-            for item in files
-            if item.get("name")
-        ]
-
-        if not file_names:
+        if not files:
 
             st.info("Your library is empty.")
 
         else:
 
-            selected_file = st.selectbox(
-                "Select Document",
-                file_names
-            )
+            file_names = [
+                item["name"]
+                for item in files
+                if item.get("name")
+            ]
 
-            col1, col2 = st.columns(2)
+            if not file_names:
 
-            with col1:
+                st.info("No documents found.")
 
-                if st.button("📖 Open with AI"):
+            else:
 
-                    try:
+                selected_file = st.selectbox(
+                    "Select a document",
+                    file_names
+                )
 
-                        with st.spinner("Downloading..."):
+                col1, col2 = st.columns(2)
 
-                            data = download_from_library(
-                                selected_file
-                            )
+                with col1:
 
-                            content = read_document(
-                                selected_file,
-                                data
-                            )
+                    if st.button("📖 Read & Ask AI"):
 
-                        if content.startswith("Document Reading Error"):
+                        try:
 
-                            st.error(content)
+                            with st.spinner("Reading document..."):
 
-                        else:
+                                data = download_from_library(
+                                    selected_file
+                                )
 
-                            st.session_state.document_context = content
-                            st.session_state.document_name = selected_file
+                                document_text = read_document(
+                                    selected_file,
+                                    data
+                                )
+
+                                st.session_state.library_context = (
+                                    document_text
+                                )
 
                             st.success(
-                                "Document loaded. Ask questions in AI Chat."
+                                "Document loaded! Now ask questions in AI CHAT."
                             )
 
-                    except Exception as e:
+                        except Exception as e:
 
-                        st.error("DOWNLOAD ERROR")
-                        st.exception(e)
+                            st.error("Document Reading Failed")
+                            st.exception(e)
 
-            with col2:
+                with col2:
 
-                if st.button("🗑️ Delete Document"):
+                    if st.button("🗑️ Delete Document"):
 
-                    try:
+                        try:
 
-                        delete_from_library(selected_file)
+                            delete_from_library(selected_file)
 
-                        st.success("Document deleted.")
+                            st.success("Document deleted.")
 
-                        st.session_state.library_files = []
+                            st.rerun()
 
-                        if st.session_state.document_name == selected_file:
+                        except Exception as e:
 
-                            st.session_state.document_name = ""
-                            st.session_state.document_context = ""
+                            st.error("Delete Failed")
+                            st.exception(e)
 
-                        st.rerun()
+                st.divider()
 
-                    except Exception as e:
+                st.write("**Documents in Library:**")
 
-                        st.error("DELETE ERROR")
-                        st.exception(e)
-
-            st.divider()
-
-            st.write("### Saved Documents")
-
-            for name in file_names:
-                st.write("📄 " + name)
+                for name in file_names:
+                    st.write("📄", name)
 
     except Exception as e:
 
-        st.error("LIBRARY ERROR")
+        st.error("Library List Error")
         st.exception(e)
 
 
@@ -632,4 +554,5 @@ with tab3:
 # =====================================
 
 st.divider()
-st.caption("🤖 AYUB AI | Your Personal AI Assistant")
+
+st.caption("🤖 AYUB AI | Personal AI Assistant")
