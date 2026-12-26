@@ -113,10 +113,13 @@ def storage_request(method, endpoint, **kwargs):
         )
 
         if response.status_code >= 400:
-            raise RuntimeError(
-                f"Supabase HTTP {response.status_code}: "
-                f"{response.text[:1000]}"
-            )
+    raise RuntimeError(
+        f"HTTP: {response.status_code}\n"
+        f"URL: {response.request.url}\n"
+        f"METHOD: {response.request.method}\n"
+        f"CONTENT TYPE: {response.headers.get('content-type')}\n"
+        f"RESPONSE: {response.text[:1000]}"
+    )
 
         return response
 
