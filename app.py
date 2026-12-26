@@ -215,7 +215,6 @@ def read_document(file_name, file_bytes):
 # ==========================================
 
 def upload_to_library(file_name, file_bytes):
-
     safe_name = os.path.basename(file_name)
 
     unique_name = (
@@ -236,7 +235,6 @@ def upload_to_library(file_name, file_bytes):
         file=file_bytes,
         file_options={
             "content-type": mime_type,
-            "cache-control": "3600",
             "upsert": "false"
         }
     )
