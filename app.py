@@ -675,3 +675,29 @@ st.caption(
     "🤖 AYUB AI | Your Personal AI Assistant"
 )
 def upload_to_library(file_name, file_bytes):
+    safe_name = os.path.basename(file_name)
+
+    unique_name = (
+        str(int(time.time()))
+        + "_"
+        + uuid.uuid4().hex[:8]
+        + "_"
+        + safe_name
+    )
+
+    mime_type, _ = mimetypes.guess_type(safe_name)
+
+    if not mime_type:
+        mime_type = "application/octet-stream"
+
+    result = supabase.storage.from_(BUCKET_NAME).upload(
+        path=unique_name,
+        file=file_bytes,
+        file_options={
+            "content-type": mime_type,
+            "cache-control": "3600",
+            "upsert": "false"
+        }
+    )
+
+    return unique_name
