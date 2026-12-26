@@ -674,3 +674,4 @@ st.divider()
 st.caption(
     "🤖 AYUB AI | Your Personal AI Assistant"
 )
+def upload_to_library(file_name, file_bytes):
