@@ -1,7 +1,6 @@
-
 streamlit
 google-genai
-supabase==2.34.1
+httpx
 pypdf
 python-docx
 openpyxl
