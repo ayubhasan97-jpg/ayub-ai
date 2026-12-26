@@ -212,6 +212,7 @@ def make_safe_name(file_name):
 # UPLOAD
 # =====================================
 
+
 def upload_to_library(file_name, file_bytes):
 
     safe_name = make_safe_name(file_name)
@@ -222,17 +223,23 @@ def upload_to_library(file_name, file_bytes):
         mime_type = "application/octet-stream"
 
     try:
-
-        supabase.storage.from_(BUCKET_NAME).upload(
+        result = supabase.storage.from_(BUCKET_NAME).upload(
             path=safe_name,
             file=file_bytes,
             file_options={
                 "content-type": mime_type,
+                "cache-control": "3600",
                 "upsert": "false"
             }
         )
 
         return safe_name
+
+    except Exception as e:
+        raise RuntimeError(
+            f"Upload API Error: {type(e).__name__}: {e}"
+        )
+
 
     except Exception as e:
 
